@@ -124,6 +124,13 @@ class PendlePoolConfig:
     underlying_baseline:    float   # underlyingInterestApy at entry
     pendle_emission_baseline: float # pendleApy at entry
 
+    # Trailing PENDLE APY estimate — Pendle dashboard uses an internal trailing
+    # average, not spot. This field lets you store the last observed dashboard
+    # PENDLE component so the Sentinel can estimate "My APY" accurately.
+    # Update this whenever you check your dashboard (e.g. 1.76% = observed Mar 21).
+    # Set to 0.0 to disable and show only spot.
+    pendle_trailing_est:       float = 0.0
+
     # Per-pool threshold overrides
     # Maple credit pools have different risk profiles than yield pools
     pendle_drift_warn_pct:     float = -40.0  # WARNING if below this
@@ -185,7 +192,7 @@ POOL_REUSD = PendlePoolConfig(
     maturity     = datetime(2026, 6, 25, tzinfo=timezone.utc),
     position_usd = float(os.getenv("REUSD_POSITION_USD", "2005")),
     # Baselines from entry snapshot — March 19, 2026
-    apy_baseline             = 11.48,   # aggregatedApy at entry
+    apy_baseline             = 11.48,   # aggregatedApy at entry (spot PENDLE, March 19)
     tvl_baseline             = 80_100_000,  # floating supply TVL at entry
     underlying_baseline      = 6.26,    # re.xyz USDC credit yield at entry
     pendle_emission_baseline = 4.58,    # pendleApy at entry
@@ -197,6 +204,8 @@ POOL_REUSD = PendlePoolConfig(
     liquidity_warn_usd        = 3_000_000,   # $3M — slippage starts to matter
     liquidity_critical_usd    = 1_000_000,   # $1M — exit planning required
     tvl_conservative_factor   = 0.92,   # standard 8% overcount discount
+    # Observed from dashboard Mar 21, 2026 — update whenever you check My APY
+    pendle_trailing_est       = 1.76,   # trailing PENDLE avg seen on dashboard
 )
 
 # Registry — add future pools here
@@ -236,40 +245,44 @@ _FIXTURE_USDAI: dict[str, Any] = {
 }
 
 _FIXTURE_REUSD: dict[str, Any] = {
-    # Snapshot: March 19, 2026 — entry date for reUSD Jun-2026 position.
-    # Source: Pendle API v1, chain 1, market 0xf5929a1c332ceab7918a4593a43db2b9ac20095f
-    # These are the baseline values against which all threshold alerts are measured.
+    # Snapshot: March 20, 2026 — updated from Pendle dashboard observation.
+    # Source: Pendle dashboard screenshot + API v1, chain 1.
+    # Entry snapshot (Mar 19): aggregatedApy was 11.48% — drop to 8.70% confirmed
+    # as primarily driven by PENDLE emission compression (4.58% → 1.79%).
     #
     # KEY THRESHOLDS derived from this fixture:
-    #   Floor breach trigger  : aggregatedApy < impliedApy → 11.48% < 8.26% (not breached at entry)
-    #   TVL warn trigger      : tvl_conservative < 40_000_000 (50% of $80M baseline)
+    #   Floor breach trigger  : aggregatedApy < impliedApy → 8.70% vs 8.29% fixed
+    #                           LP premium is now +0.41pp — close to trigger
     #   PENDLE warn trigger   : pendleApy drift < -40% of 4.58% baseline → below 2.75%
-    "aggregatedApy":              0.1148,     # 11.48% LP APY at entry
-    "impliedApy":                 0.0826,     # 8.26%  Fixed APY — primary floor threshold
-    "underlyingInterestApy":      0.0626,     # 6.26%  re.xyz USDC credit yield
-    "underlyingApy":              0.0626,
-    "swapFeeApy":                 0.0031,     # 0.31%  swap fees
-    "pendleApy":                  0.0458,     # 4.58%  PENDLE emissions at entry
-    "maxBoostedApy":              0.1624,     # 16.24% with max vePENDLE (informational)
-    "liquidity":                  {"usd": 7_677_532.0},     # $7.68M AMM depth at entry
+    #                           CURRENTLY BREACHED: 1.79% < 2.75% → WARNING fires
+    #   TVL warn trigger      : tvl_conservative < 40_000_000 (50% of $80M baseline)
+    # ptRoi: period return on PT from current price to par — NOT annualised
+    # Annualised: 2.15% × (365/97d) = 8.09% | PT fraction ~17.1% | contribution ~1.38%
+    "ptRoi":                      0.021502,   # 2.15%  PT period ROI
+    "aggregatedApy":              0.0870,     # 8.70%  pool-level theoretical (secondary)
+    "impliedApy":                 0.0829,     # 8.29%  Fixed APY — LP premium only +0.41pp
+    "underlyingInterestApy":      0.0519,     # 5.19%  re.xyz USDC credit yield (compressed)
+    "underlyingApy":              0.0519,
+    "swapFeeApy":                 0.0030,     # 0.30%  swap fees (PT Yield component)
+    "pendleApy":                  0.0179,     # 1.79%  PENDLE emissions — WARNING threshold breached
+    "maxBoostedApy":              0.1624,     # 16.24% with max vePENDLE (informational, unchanged)
+    "liquidity":                  {"usd": 7_677_532.0},     # AMM depth — assume unchanged
     "tradingVolume":              {"usd": 812_722.0},
-    "pt":                         {"price": {"usd": 0.9789}},  # PT-reUSD-25JUN2026
-    "sy":                         {"price": {"usd": 1.0672}},  # SY-reUSD
+    "pt":                         {"price": {"usd": 0.9789}},
+    "sy":                         {"price": {"usd": 1.0672}},
     "expiry":                     "2026-06-25T00:00:00.000Z",
     "totalPt":  1_645_091.0,
     "totalSy":  7_310_917.0,
-    "totalLp":  4.627,             # normal LP token count — no decimal anomaly
+    "totalLp":  4.627,
     "extendedInfo": {
-        "floatingPt": 81_733_097.0,    # used for TVL estimate
-        "floatingSy": 13_426.0,        # floatingSy × sy_price ≈ $14.3K
-        # TVL estimate = (81_733_097 × 0.9789) + (13_426 × 1.0672) ≈ $80.1M
-        # tvl_conservative = $80.1M × 0.92 ≈ $73.7M
+        "floatingPt": 81_733_097.0,
+        "floatingSy": 13_426.0,
     },
-    "liquidityChange24h":              0.003,
-    "pendleApyChange24h":              0.046,
-    "aggregatedApyChange24h":          0.031,
-    "underlyingInterestApyChange24h":  0.003,
-    "dataUpdatedAt": "2026-03-19T08:36:00.000Z",
+    "liquidityChange24h":              0.000,
+    "pendleApyChange24h":             -0.061,  # PENDLE dropped sharply
+    "aggregatedApyChange24h":         -0.028,
+    "underlyingInterestApyChange24h": -0.011,
+    "dataUpdatedAt": "2026-03-20T13:00:00.000Z",
     "_fixture": True,
 }
 
@@ -334,12 +347,37 @@ def _parse_market(raw: dict[str, Any], cfg: PendlePoolConfig) -> dict[str, Any]:
             return fallback
 
     # ── APY fields ────────────────────────────────────────────────────────────
-    lp_apy           = _pct("aggregatedApy")      # LP "My APY"
-    pendle_fixed_apy = _pct("impliedApy")          # dashboard "Fixed APY"
+    #
+    # PENDLE SMOOTHING — WHY WE USE aggregatedApy AS PRIMARY METRIC
+    # ─────────────────────────────────────────────────────────────
+    # The Pendle dashboard "My APY" uses this formula:
+    #   underlying × sy_fraction + impliedApy × pt_fraction + pendle_trailing + swapFee
+    #
+    # The API's aggregatedApy is identical EXCEPT it uses the SPOT pendleApy
+    # while the dashboard uses a TRAILING AVERAGE pendleApy.
+    # The trailing average is not exposed as a separate API field.
+    #
+    # Evidence: across two measurements today (pendleApy spot 1.79% → 4.39%),
+    # the dashboard PENDLE component stayed locked at ~1.76%. The spot field
+    # jumped 2.63pp but the dashboard didn't move — confirming a trailing avg.
+    #
+    # Practical consequence: when PENDLE spot > trailing avg, aggregatedApy
+    # overstates dashboard "My APY". When spot < trailing avg, it understates.
+    # The gap can be 2-3pp in either direction during AIM rebalancing weeks.
+    #
+    # SENTINEL APPROACH:
+    #   aggregatedApy  → primary metric, displayed as "Pool APY (spot PENDLE)"
+    #   Decomposition  → underlying×sy + impliedApy×pt + swap shown separately
+    #   pendleApy      → shown as spot with explicit "spot" label
+    #   Floor trigger  → aggregatedApy < impliedApy (unchanged — conservative)
+    #
+    aggregated_apy   = _pct("aggregatedApy")       # primary metric
+    pendle_fixed_apy = _pct("impliedApy")           # exit threshold (Fixed APY)
     underlying_apy   = _pct("underlyingInterestApy") or _pct("underlyingApy")
     swap_fee_apy     = _pct("swapFeeApy")
-    pendle_apy       = _pct("pendleApy")
+    pendle_apy       = _pct("pendleApy")            # SPOT — may differ from dashboard
     max_boosted_apy  = _pct("maxBoostedApy")
+    pt_roi_period    = _pct("ptRoi")                # PT period ROI (not annualised)
 
     # ── Asset prices ──────────────────────────────────────────────────────────
     pt_price = _nested(0.0, "pt", "price", "usd")
@@ -374,14 +412,37 @@ def _parse_market(raw: dict[str, Any], cfg: PendlePoolConfig) -> dict[str, Any]:
     total_lp = float(raw.get("totalLp", 0))
     volume   = _nested(0.0, "tradingVolume", "usd")
 
+    # Pool value fractions — used for APY component decomposition display
+    pt_value   = total_pt * pt_price
+    sy_value   = total_sy * sy_price
+    pool_value = pt_value + sy_value
+    pt_frac    = pt_value / pool_value if pool_value > 0 else 0.0
+    sy_frac    = 1.0 - pt_frac
+
+    # Component APY breakdown matching dashboard display labels:
+    #   underlying_display = underlyingInterestApy × sy_fraction
+    #   pt_display         = impliedApy × pt_fraction
+    #   pendle_display     = pendleApy (spot — see note above)
+    #   swap_display       = swapFeeApy
+    underlying_display = underlying_apy * sy_frac
+    pt_display         = pendle_fixed_apy * pt_frac
+
     # ── 24h changes ───────────────────────────────────────────────────────────
+    my_apy_structural = underlying_display + pt_display + swap_fee_apy
     return {
-        "lp_apy":           lp_apy,
-        "pendle_fixed_apy": pendle_fixed_apy,
-        "underlying_apy":   underlying_apy,
-        "swap_fee_apy":     swap_fee_apy,
-        "pendle_apy":       pendle_apy,
-        "max_boosted_apy":  max_boosted_apy,
+        "lp_apy":             aggregated_apy,
+        "my_apy_structural":  my_apy_structural,
+        "aggregated_apy":     aggregated_apy,
+        "pendle_fixed_apy":    pendle_fixed_apy,
+        "underlying_apy":      underlying_apy,
+        "swap_fee_apy":        swap_fee_apy,
+        "pendle_apy":          pendle_apy,      # spot pendleApy
+        "max_boosted_apy":     max_boosted_apy,
+        "pt_roi_period":       pt_roi_period,
+        "pt_frac":             pt_frac,
+        "sy_frac":             sy_frac,
+        "underlying_display":  underlying_display,  # underlying × sy_frac
+        "pt_display":          pt_display,           # impliedApy × pt_frac
         "amm_liquidity":    amm_liquidity,
         "tvl_estimated":    tvl_estimated,
         "tvl_conservative": tvl_conservative,
@@ -499,10 +560,10 @@ class PendlePoolAdapter:
 
     def _build_health(self, p: dict, is_stale: bool) -> PositionHealth:
         cfg = self.cfg
-        lp_apy       = p["lp_apy"]
-        fixed_apy    = p["pendle_fixed_apy"]
-        tvl          = p["tvl_estimated"] if p["tvl_estimated"] > 0 else cfg.tvl_baseline
-        amm_liq      = p["amm_liquidity"]
+        lp_apy    = p["lp_apy"]          # aggregatedApy — primary metric
+        fixed_apy = p["pendle_fixed_apy"]
+        tvl       = p["tvl_estimated"] if p["tvl_estimated"] > 0 else cfg.tvl_baseline
+        amm_liq   = p["amm_liquidity"]
 
         pt, sy = p["total_pt"], p["total_sy"]
         util   = pt / max(pt + sy, 1.0) if (pt + sy) > 0 else 0.0
@@ -534,13 +595,20 @@ class PendlePoolAdapter:
             maturity_dt           = p["maturity"],
             is_stale              = is_stale,
             extra={
-                # APY breakdown (dashboard-matched labels)
-                "lp_apy":               round(lp_apy,               4),  # My APY
-                "pendle_fixed_apy":     round(fixed_apy,            4),  # Fixed APY
-                "underlying_apy":       round(p["underlying_apy"],  4),  # Underlying
-                "swap_fee_apy":         round(p["swap_fee_apy"],    4),  # Swap Fee
-                "pendle_emission_apy":  round(p["pendle_apy"],      4),  # PENDLE
-                "max_boosted_apy":      round(p["max_boosted_apy"], 4),  # vePENDLE boost
+                # APY breakdown — matches Pendle dashboard "My APY" breakdown
+                "lp_apy":              round(lp_apy, 4),
+                "my_apy_structural":   round(p.get("my_apy_structural", 0), 4),
+                "pendle_fixed_apy":    round(fixed_apy, 4),
+                # Dashboard component breakdown
+                "underlying_apy":      round(p["underlying_apy"], 4),
+                "underlying_display":  round(p.get("underlying_display", 0), 4),  # ×sy_frac
+                "pt_display":          round(p.get("pt_display", 0), 4),           # impliedApy×pt_frac
+                "pendle_emission_apy": round(p["pendle_apy"], 4),  # SPOT pendleApy
+                "swap_fee_apy":        round(p["swap_fee_apy"], 4),
+                "max_boosted_apy":     round(p["max_boosted_apy"], 4),
+                "pt_roi_period":       round(p.get("pt_roi_period", 0), 4),
+                "pt_frac":             round(p.get("pt_frac", 0), 4),
+                "sy_frac":             round(p.get("sy_frac", 0), 4),
                 # TVL
                 "tvl_usd_estimated":    round(tvl, 0),
                 "tvl_usd_conservative": round(p["tvl_conservative"], 0),  # ×0.92 discount
@@ -565,8 +633,9 @@ class PendlePoolAdapter:
                 "chain_id":         cfg.chain_id,
                 "market_address":   cfg.pool_id,
                 "api_endpoint":     self._url,
-                "data_updated":     p["data_updated"],
-                "is_fixture":       p["is_fixture"],
+                "data_updated":          p["data_updated"],
+                "is_fixture":            p["is_fixture"],
+                "pendle_trailing_est":   getattr(cfg, "pendle_trailing_est", 0.0),
             },
         )
 
@@ -574,9 +643,12 @@ class PendlePoolAdapter:
         stale  = " [STALE]"         if h.is_stale else ""
         breach = " !! FLOOR BREACH" if h.extra.get("fixed_apy_floor_breached") else ""
         dtm    = f"{h.days_to_maturity:.1f}d" if h.days_to_maturity else "n/a"
+        # data_updated is Pendle's dataUpdatedAt — proves data is fresh from API
+        updated = (h.extra.get("data_updated") or "?")[:16]
         log.info(
-            "[Pendle%s:%s] lp=%.2f%% fixed=%.2f%% prem=%+.2f%% "
-            "pendle=%.2f%% underlying=%.2f%% amm_liq=$%.0fK dtm=%s%s",
+            "[Pendle%s:%s] myApy=%.2f%% fixed=%.2f%% prem=%+.2f%% "
+            "pendle=%.2f%% underlying=%.2f%% amm_liq=$%.0fK dtm=%s  "
+            "api_updated=%s%s",
             stale, self.cfg.protocol,
             h.apy_current,
             h.extra.get("pendle_fixed_apy", 0),
@@ -584,7 +656,7 @@ class PendlePoolAdapter:
             h.extra.get("pendle_emission_apy", 0),
             h.extra.get("underlying_apy", 0),
             h.liquidity_usd / 1000,
-            dtm, breach,
+            dtm, updated, breach,
         )
 
 
@@ -1005,10 +1077,931 @@ def _standalone_main() -> None:
     print(f"{'=' * W}\n")
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+# MORPHO VAULT ADAPTER
+# ═════════════════════════════════════════════════════════════════════════════
+#
+# Monitors ERC-4626 vaults deployed on Morpho Blue (curator model).
+# Distinct from Pendle: no maturity, no LP vs PT decision, open-ended yield.
+#
+# API DISCOVERY
+# ─────────────
+# Source: app.morpho.org GraphQL endpoint, discovered via DevTools Network tab
+#   (Fetch/XHR filter on the vault dashboard page).
+#
+# ENDPOINT : https://app.morpho.org/api/graphql
+# METHOD   : POST
+# AUTH     : None — public GraphQL API
+# HEADERS  : Content-Type: application/json          (required — CSRF protection)
+#            x-apollo-operation-name: <operationName> (required — Apollo CSRF guard)
+#
+# CSRF NOTE: A bare GET request returns:
+#   "This operation has been blocked as a potential Cross-Site Request Forgery"
+#   Both headers must be present on every POST. No API key or token needed.
+#
+# OPERATION: GetVaultPerformanceApy
+# VARIABLES: { "address": "<vault_address>", "chainId": <int> }
+#
+# CONFIRMED WORKING — March 19, 2026 — Steakhouse Reservoir USDC vault:
+#   vault address : 0xbeEF346d7099865208Ff331e4f648f4154DDAa05
+#   chain ID      : 1 (Ethereum)
+#
+# KEY FIELD MAPPING  (API → Sentinel concept)
+# ───────────────────────────────────────────
+#   state.netApy                        Total yield including all rewards (primary metric)
+#   state.apy                           Base lending yield only (structural floor)
+#   state.totalAssets                   Raw vault TVL in asset's native decimals
+#                                       → divide by 10^asset.decimals for USD value
+#                                       → USDC: divide by 1e6
+#   state.rewards[].supplyApr           Per-reward-token APR (DAM, MORPHO, etc.)
+#   state.avgNetApyExcludingRewards   7-day rolling average (excl. rewards)
+#   state.avgNetApyExcludingRewards  30-day rolling average (excl. rewards)
+#   state.avgNetApyExcludingRewards 90-day rolling average (excl. rewards)
+#   state.fee                           Vault performance fee (0 = no fee)
+#   state.allocation[].supplyAssetsUsd  USD deployed to each underlying market
+#
+# NO MATURITY: Morpho vaults are open-ended. No MATURITY_COUNTDOWN alert.
+# NO LP FLOOR: No PT comparison. Replaced by APY_FLOOR_BREACH on netApy.
+#
+# VAULT: Steakhouse Reservoir USDC — March 19, 2026 snapshot
+#   netApy         : 5.66%   (base 3.28% + DAM 2.18% + MORPHO 0.20%)
+#   TVL            : $128.5M
+#   fee            : 0%
+#   collateral     : wsrUSD (Wrapped Savings rUSD) — 99.99% of vault
+#   7d avg (excl.) : 3.43%   ← used as APY warn threshold baseline
+#   30d avg (excl.): 3.24%
+#   90d avg (excl.): 4.17%
+# ═════════════════════════════════════════════════════════════════════════════
+
+_MORPHO_GRAPHQL_URL = "https://app.morpho.org/api/graphql"
+_MORPHO_OPERATION   = "GetVaultPerformanceApy"
+
+# Persisted query hash from DevTools. Apollo APQ: server has this cached by hash.
+# We send hash + variables only — no query body, avoids complexity limits.
+_MORPHO_APQ_HASH = "c8001837d665e2a06d5956475d6933d882e84e5692d5c12f1db88c35b8845fd1"
+
+# Trimmed POST fallback — used only if APQ returns PersistedQueryNotFound.
+_MORPHO_QUERY = """
+query GetVaultPerformanceApy($address: String!, $chainId: Int!) {
+  vaultByAddress(address: $address, chainId: $chainId) {
+    address
+    asset { symbol decimals priceUsd }
+    state {
+      apy
+      netApy
+      fee
+      totalAssets
+      avgNetApyExcludingRewards
+      avgNetApyExcludingRewards
+      avgNetApyExcludingRewards
+      rewards { asset { symbol } supplyApr }
+      allocation {
+        supplyAssetsUsd
+        market {
+          collateralAsset { symbol }
+          state { rewards { asset { symbol } supplyApr } }
+        }
+      }
+    }
+  }
+}
+""".strip()
+
+
+@dataclass
+class MorphoVaultConfig:
+    """
+    Configuration for one Morpho curator vault position.
+
+    Unlike PendlePoolConfig, there is no maturity date — Morpho vaults
+    are open-ended. Threshold logic uses absolute APY levels rather than
+    LP-vs-PT comparisons.
+
+    All APY values stored as percentages (e.g. 5.66, not 0.0566).
+    """
+    # Identity
+    name:           str
+    vault_address:  str          # ERC-4626 vault contract
+    chain_id:       int          # 1 = Ethereum mainnet
+    protocol:       str          # curator name, e.g. "Steakhouse Financial"
+    asset_decimals: int          # underlying asset decimals (USDC = 6)
+
+    # Position
+    position_usd:   float
+
+    # Baselines — from entry snapshot
+    net_apy_baseline:  float     # state.netApy at entry/last review (%)
+    base_apy_baseline: float     # state.apy at entry (structural floor, %)
+    tvl_baseline:      float     # totalAssets / 10^decimals at entry ($)
+
+    # APY thresholds — absolute levels, not drift %
+    # Warn/critical based on rolling average context at entry:
+    #   warn  ≈ 30-day avg net APY excl. rewards (structural base)
+    #   crit  ≈ 30-day avg × 0.75 (significant deterioration)
+    apy_warn_pct:   float = 3.5   # WARNING  if netApy drops below this
+    apy_crit_pct:   float = 2.5   # CRITICAL if netApy drops below this
+
+    # TVL thresholds — capital flight signal
+    tvl_warn_frac:  float = 0.50  # WARNING  if TVL < 50% of baseline
+    tvl_crit_frac:  float = 0.25  # CRITICAL if TVL < 25% of baseline
+
+    # Base APY thresholds — structural yield (excl. rewards) floor
+    base_apy_warn_pct:  float = 2.0   # WARNING  if base lending yield collapses
+    base_apy_crit_pct:  float = 1.0   # CRITICAL
+
+
+# ── Vault: Steakhouse Reservoir USDC ─────────────────────────────────────────
+VAULT_STEAKHOUSE_RESERVOIR = MorphoVaultConfig(
+    name           = "Steakhouse Reservoir USDC",
+    vault_address  = "0xbeEF346d7099865208Ff331e4f648f4154DDAa05",
+    chain_id       = 1,
+    protocol       = "Steakhouse Financial",
+    asset_decimals = 6,          # USDC
+    position_usd   = float(os.getenv("MORPHO_STEAKHOUSE_USD", "0")),
+    # Baselines — March 19, 2026 snapshot
+    net_apy_baseline  = 5.66,    # netApy including DAM + MORPHO rewards
+    base_apy_baseline = 3.28,    # base lending yield (wsrUSD/USDC market)
+    tvl_baseline      = 128_481_212,
+    # Thresholds calibrated to 30-day rolling average (3.24% excl. rewards)
+    apy_warn_pct      = 3.5,     # below 30d avg → rewards may have been cut
+    apy_crit_pct      = 2.5,     # severe deterioration
+    base_apy_warn_pct = 2.0,     # structural lending yield floor warning
+    base_apy_crit_pct = 1.0,     # structural lending yield critical
+    tvl_warn_frac     = 0.50,    # warn at $64M (50% of $128M)
+    tvl_crit_frac     = 0.25,    # critical at $32M (25%)
+)
+
+# Registry — add future Morpho vaults here
+MORPHO_VAULT_CONFIGS: list[MorphoVaultConfig] = [VAULT_STEAKHOUSE_RESERVOIR]
+
+
+# ── Fixture — confirmed live values March 19, 2026 ───────────────────────────
+_FIXTURE_MORPHO_STEAKHOUSE: dict[str, Any] = {
+    # Source: GetVaultPerformanceApy response, March 19, 2026
+    # Vault: Steakhouse Reservoir USDC (0xbeEF346...DDAa05)
+    "vaultByAddress": {
+        "address": "0xbeEF346d7099865208Ff331e4f648f4154DDAa05",
+        "asset": {"symbol": "USDC", "decimals": 6, "priceUsd": 0.9999},
+        "state": {
+            "apy":     0.032770961418038695,  # 3.28% base lending yield
+            "netApy":  0.05660934616626452,   # 5.66% total incl. rewards
+            "fee":     0,
+            "totalAssets": 128_481_212_032_100,  # raw USDC units ÷ 1e6 = $128.5M
+            "avgNetApyExcludingRewards":    0.034325587439248295,  # 3.43%
+            "avgNetApyExcludingRewards":   0.03242249696473798,   # 3.24%
+            "avgNetApyExcludingRewards": 0.04168803744297911,   # 4.17%
+            "rewards": [
+                # DAM = Reservoir governance token incentive
+                {"asset": {"symbol": "DAM",    "priceUsd": 0.02859}, "supplyApr": 0.0218416856581708},
+            ],
+            "allocation": [
+                # Primary market: wsrUSD/USDC — 99.99% of vault
+                {
+                    "supplyAssetsUsd": 128_469_105.77,
+                    "market": {
+                        "uniqueKey": "0x1590cb22d797e226df92ebc6e0153427e207299916e7e4e53461389ad68272fb",
+                        "collateralAsset": {"symbol": "wsrUSD"},
+                        "loanAsset":       {"symbol": "USDC"},
+                        "state": {"rewards": [
+                            {"asset": {"symbol": "MORPHO"}, "supplyApr": 0.00200004810351351},
+                        ]},
+                    },
+                },
+            ],
+        },
+        "_fixture": True,
+    }
+}
+
+MORPHO_FIXTURES: dict[str, Any] = {
+    VAULT_STEAKHOUSE_RESERVOIR.vault_address.lower(): _FIXTURE_MORPHO_STEAKHOUSE,
+}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MORPHO VAULT ADAPTER
+# ─────────────────────────────────────────────────────────────────────────────
+
+class MorphoVaultAdapter:
+    """
+    Adapter for a single Morpho curator vault.
+
+    Fetches vault state via GraphQL POST, parses APY + TVL + rewards,
+    builds a PositionHealth, and evaluates all alert thresholds.
+
+    INTEGRATION STUB: _fetch_with_fallback contains the live GraphQL call.
+    Falls back to fixture data on any network or parse error.
+    """
+
+    def __init__(self, cfg: MorphoVaultConfig) -> None:
+        self.cfg = cfg
+
+    async def fetch(self) -> PositionHealth:
+        parsed, is_stale = await self._fetch_with_fallback()
+        health = self._build_health(parsed, is_stale)
+        self._log_summary(health)
+        return health
+
+    async def _fetch_with_fallback(self) -> tuple[dict, bool]:
+        """
+        POST-only fetch for Morpho GraphQL.
+
+        APQ GET is not used — Apollo's CSRF check blocks GET requests from
+        non-browser Python clients even with correct headers. POST with
+        Content-Type: application/json + apollo-require-preflight satisfies
+        the CSRF requirement reliably.
+
+        On any failure, raises ConnectionError with the full Apollo error body
+        so the sentinel aborts with a meaningful message.
+        """
+        _HEADERS = {
+            "Content-Type":             "application/json",
+            "x-apollo-operation-name":  _MORPHO_OPERATION,
+            "apollo-require-preflight": "true",
+            "Accept":                   "application/json",
+            "Origin":                   "https://app.morpho.org",
+            "Referer":                  "https://app.morpho.org/",
+            "User-Agent":               "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+        }
+
+        def _read_body(exc) -> str:
+            try:
+                return exc.read().decode("utf-8", errors="replace")[:600]
+            except Exception:
+                return "(unreadable)"
+
+        try:
+            payload = json.dumps({
+                "operationName": _MORPHO_OPERATION,
+                "variables": {
+                    "address": self.cfg.vault_address,
+                    "chainId": self.cfg.chain_id,
+                },
+                "query": _MORPHO_QUERY,
+            }).encode("utf-8")
+
+            req = urllib.request.Request(
+                _MORPHO_GRAPHQL_URL, data=payload,
+                headers=_HEADERS, method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+
+            # Apollo can return HTTP 200 with errors inside the JSON body
+            errors = raw.get("errors")
+            if errors:
+                raise ConnectionError(
+                    f"[Morpho:{self.cfg.protocol}] GraphQL errors: "
+                    + "; ".join((e.get("message","?"))[:120] for e in errors)
+                )
+
+            vault  = (raw.get("data") or {}).get("vaultByAddress") or {}
+            parsed = self._parse_vault(vault)
+
+            if parsed["net_apy"] > 0:
+                log.info(
+                    "[Morpho:%s] Live OK — netApy=%.2f%% baseApy=%.2f%% "
+                    "TVL=$%.0fM rewards=%s",
+                    self.cfg.protocol, parsed["net_apy"], parsed["base_apy"],
+                    parsed["tvl_usd"] / 1_000_000,
+                    ", ".join(f"{r['symbol']} {r['apr_pct']:.2f}%" for r in parsed["rewards"]),
+                )
+                return parsed, False
+
+            raise ConnectionError(
+                f"[Morpho:{self.cfg.protocol}] API returned zero netApy — "
+                "possible empty vault state or schema change."
+            )
+
+        except urllib.error.HTTPError as exc:
+            body = _read_body(exc)
+            raise ConnectionError(
+                f"[Morpho:{self.cfg.protocol}] HTTP {exc.code} — Apollo: {body}"
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise ConnectionError(
+                f"[Morpho:{self.cfg.protocol}] Network failure: {exc} — "
+                "cannot reach app.morpho.org."
+            ) from exc
+    def _parse_vault(self, vault: dict) -> dict:
+        """
+        Maps GraphQL vaultByAddress response → normalised internal dict.
+
+        totalAssets is in raw asset units (e.g. USDC with 6 decimals).
+        Divide by 10^asset.decimals to get USD value.
+        asset.priceUsd is used for any minor peg deviations (USDC ~$1.00).
+        """
+        state = vault.get("state") or {}
+        asset = vault.get("asset") or {}
+
+        decimals  = asset.get("decimals", self.cfg.asset_decimals)
+        price_usd = asset.get("priceUsd", 1.0) or 1.0
+
+        net_apy  = (state.get("netApy")  or 0) * 100
+        base_apy = (state.get("apy")     or 0) * 100
+        fee      = (state.get("fee")     or 0) * 100
+
+        raw_assets = state.get("totalAssets") or 0
+        tvl_usd = (raw_assets / (10 ** decimals)) * price_usd
+
+        # avgNetApyExcludingRewards — rolling avg net APY excluding token rewards
+        avg_net_apy = (state.get("avgNetApyExcludingRewards") or 0) * 100
+        weekly_avg  = avg_net_apy  # single field — same value for all rolling windows
+        monthly_avg = avg_net_apy
+        qtly_avg    = avg_net_apy
+
+        # Rewards: each entry has asset.symbol + supplyApr
+        rewards = []
+        for r in (state.get("rewards") or []):
+            sym = (r.get("asset") or {}).get("symbol", "?")
+            apr = (r.get("supplyApr") or 0) * 100
+            rewards.append({"symbol": sym, "apr_pct": apr})
+
+        # Market-level MORPHO rewards (from allocation[].market.state.rewards)
+        morpho_market_apr = 0.0
+        for alloc in (state.get("allocation") or []):
+            mkt_state = (alloc.get("market") or {}).get("state") or {}
+            for mr in (mkt_state.get("rewards") or []):
+                sym = (mr.get("asset") or {}).get("symbol", "")
+                if sym == "MORPHO":
+                    morpho_market_apr += (mr.get("supplyApr") or 0) * 100
+        if morpho_market_apr > 0:
+            # Add MORPHO as a reward if not already present
+            if not any(r["symbol"] == "MORPHO" for r in rewards):
+                rewards.append({"symbol": "MORPHO", "apr_pct": morpho_market_apr})
+
+        # Primary market allocation
+        allocations = []
+        for a in (state.get("allocation") or []):
+            usd = a.get("supplyAssetsUsd") or 0
+            col = ((a.get("market") or {}).get("collateralAsset") or {}).get("symbol", "idle")
+            allocations.append({"collateral": col, "supply_usd": usd})
+
+        return {
+            "net_apy":    net_apy,
+            "base_apy":   base_apy,
+            "fee":        fee,
+            "tvl_usd":    tvl_usd,
+            "weekly_avg": weekly_avg,
+            "monthly_avg":monthly_avg,
+            "qtly_avg":   qtly_avg,
+            "rewards":    rewards,
+            "allocations":allocations,
+            "is_fixture": bool(vault.get("_fixture")),
+        }
+
+    def _build_health(self, p: dict, is_stale: bool) -> PositionHealth:
+        cfg = self.cfg
+        # Summarise reward APYs for extra dict
+        reward_summary = {r["symbol"]: round(r["apr_pct"], 4) for r in p["rewards"]}
+        reward_total   = sum(r["apr_pct"] for r in p["rewards"])
+
+        # APY drift vs baseline
+        net_apy_drift_pct = (
+            (p["net_apy"] - cfg.net_apy_baseline) / max(cfg.net_apy_baseline, 0.001) * 100
+        )
+        base_apy_drift_pct = (
+            (p["base_apy"] - cfg.base_apy_baseline) / max(cfg.base_apy_baseline, 0.001) * 100
+        )
+
+        # TVL conservative (same 0.92 factor as Pendle for consistency)
+        tvl_conservative = p["tvl_usd"] * 0.92
+
+        return PositionHealth(
+            protocol              = "Morpho",
+            pool_id               = cfg.vault_address,
+            pool_name             = cfg.name,
+            apy_current           = p["net_apy"],
+            apy_baseline          = cfg.net_apy_baseline,
+            tvl_usd               = p["tvl_usd"],
+            tvl_baseline_usd      = cfg.tvl_baseline,
+            utilization_ratio     = 0.0,   # not applicable for vaults
+            position_value_usd    = cfg.position_usd,
+            position_baseline_usd = cfg.position_usd,
+            liquidity_usd         = p["tvl_usd"],   # vault TVL = effective liquidity
+            maturity_dt           = None,            # open-ended — no maturity
+            is_stale              = is_stale,
+            extra={
+                # APY breakdown
+                "net_apy":           round(p["net_apy"],  4),
+                "base_apy":          round(p["base_apy"], 4),
+                "reward_apy_total":  round(reward_total,  4),
+                "rewards":           reward_summary,
+                "fee_pct":           round(p["fee"],      4),
+                # Rolling averages
+                "weekly_avg_apy":    round(p["weekly_avg"],  4),
+                "monthly_avg_apy":   round(p["monthly_avg"], 4),
+                "qtly_avg_apy":      round(p["qtly_avg"],    4),
+                # TVL
+                "tvl_usd":           round(p["tvl_usd"], 0),
+                "tvl_conservative":  round(tvl_conservative, 0),
+                # APY drift vs baselines
+                "net_apy_drift_pct":  round(net_apy_drift_pct,  2),
+                "base_apy_drift_pct": round(base_apy_drift_pct, 2),
+                # Allocation summary
+                "allocations":        p["allocations"],
+                # Metadata
+                "vault_address":      cfg.vault_address,
+                "chain_id":           cfg.chain_id,
+                "pendle_trailing_est":  getattr(cfg, "pendle_trailing_est", 0.0),
+                "protocol":           cfg.protocol,
+                "graphql_endpoint":   _MORPHO_GRAPHQL_URL,
+                "is_fixture":         p["is_fixture"],
+            },
+        )
+
+    def _log_summary(self, h: PositionHealth) -> None:
+        stale = " [STALE]" if h.is_stale else ""
+        rewards_str = ", ".join(
+            f"{sym} {pct:.2f}%"
+            for sym, pct in (h.extra.get("rewards") or {}).items()
+        )
+        log.info(
+            "[Morpho%s:%s] netApy=%.2f%% baseApy=%.2f%% rewards=[%s] TVL=$%.0fM",
+            stale, self.cfg.protocol,
+            h.apy_current,
+            h.extra.get("base_apy", 0),
+            rewards_str,
+            h.tvl_usd / 1_000_000,
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MORPHO THRESHOLD ENGINE
+# ─────────────────────────────────────────────────────────────────────────────
+
+def evaluate_morpho_thresholds(
+    health: PositionHealth,
+    cfg:    MorphoVaultConfig,
+) -> list[AlertPayload]:
+    """
+    Runs all Morpho vault alert checks. No LP floor or maturity checks —
+    those are Pendle-specific. Morpho checks:
+      1. NET_APY_FLOOR     — total yield (incl. rewards) below warn/crit level
+      2. BASE_APY_FLOOR    — structural lending yield (excl. rewards) collapsed
+      3. TVL_FLOOR_BREACH  — capital flight from vault
+    """
+    alerts: list[AlertPayload] = []
+    for check in (_morpho_check_net_apy, _morpho_check_base_apy, _morpho_check_tvl):
+        a = check(health, cfg)
+        if a:
+            alerts.append(a)
+    return alerts
+
+
+def _morpho_make_alert(
+    health:   PositionHealth,
+    cfg:      MorphoVaultConfig,
+    sig_type: str,
+    severity: str,
+    metric:   str,
+    current:  float,
+    threshold:float,
+    baseline: float,
+    action:   str,
+    metadata: dict,
+) -> AlertPayload:
+    import uuid
+    return AlertPayload(
+        signal_id          = str(uuid.uuid4()),
+        schema_version     = "pf-signal-v1",
+        signal_type        = sig_type,
+        severity           = severity,
+        protocol           = "Morpho",
+        pool_id            = health.pool_id,
+        pool_name          = health.pool_name,
+        metric_name        = metric,
+        current_value      = round(current,    4),
+        threshold_value    = round(threshold,  4),
+        baseline_value     = round(baseline,   4),
+        drift_pct          = round(
+            (current - threshold) / max(abs(threshold), 0.001) * 100, 2
+        ),
+        position_usd       = health.position_value_usd,
+        maturity_iso       = None,   # no maturity for Morpho vaults
+        days_to_maturity   = None,
+        timestamp          = datetime.now(timezone.utc).isoformat(),
+        recommended_action = action,
+        is_stale_data      = health.is_stale,
+        metadata           = metadata,
+    )
+
+
+def _morpho_check_net_apy(h: PositionHealth, cfg: MorphoVaultConfig) -> Optional[AlertPayload]:
+    """Total netApy (incl. all rewards) below threshold — rewards may have been cut."""
+    net = h.apy_current
+    if net >= cfg.apy_warn_pct:
+        return None
+    severity = "CRITICAL" if net < cfg.apy_crit_pct else "WARNING"
+    rewards  = h.extra.get("rewards", {})
+    return _morpho_make_alert(
+        h, cfg,
+        sig_type  = "MORPHO_NET_APY_FLOOR",
+        severity  = severity,
+        metric    = "net_apy_pct",
+        current   = net,
+        threshold = cfg.apy_crit_pct if severity == "CRITICAL" else cfg.apy_warn_pct,
+        baseline  = cfg.net_apy_baseline,
+        action    = (
+            f"Vault net APY {net:.2f}% has fallen below the {severity.lower()} "
+            f"threshold of {cfg.apy_warn_pct:.1f}%. "
+            f"Current reward breakdown: {rewards}. "
+            "Check whether DAM or MORPHO reward programs have been reduced or ended. "
+            "Compare against base APY to determine if structural yield is intact."
+        ),
+        metadata={
+            "net_apy":         net,
+            "base_apy":        h.extra.get("base_apy"),
+            "rewards":         rewards,
+            "monthly_avg_apy": h.extra.get("monthly_avg_apy"),
+            "protocol":        cfg.protocol,
+        },
+    )
+
+
+def _morpho_check_base_apy(h: PositionHealth, cfg: MorphoVaultConfig) -> Optional[AlertPayload]:
+    """Base lending APY (excl. rewards) collapsed — indicates borrower demand drop."""
+    base = h.extra.get("base_apy", 0.0)
+    if base >= cfg.base_apy_warn_pct:
+        return None
+    severity = "CRITICAL" if base < cfg.base_apy_crit_pct else "WARNING"
+    return _morpho_make_alert(
+        h, cfg,
+        sig_type  = "MORPHO_BASE_APY_FLOOR",
+        severity  = severity,
+        metric    = "base_apy_pct",
+        current   = base,
+        threshold = cfg.base_apy_crit_pct if severity == "CRITICAL" else cfg.base_apy_warn_pct,
+        baseline  = cfg.base_apy_baseline,
+        action    = (
+            f"Vault base lending APY {base:.2f}% (excluding rewards) has fallen below "
+            f"{cfg.base_apy_warn_pct:.1f}%. This reflects reduced borrowing demand "
+            "against wsrUSD collateral, not a reward program change. "
+            "Evaluate whether total yield (base + rewards) still justifies the position."
+        ),
+        metadata={
+            "base_apy":       base,
+            "net_apy":        h.apy_current,
+            "baseline":       cfg.base_apy_baseline,
+            "protocol":       cfg.protocol,
+        },
+    )
+
+
+def _morpho_check_tvl(h: PositionHealth, cfg: MorphoVaultConfig) -> Optional[AlertPayload]:
+    """TVL capital flight — sustained outflows signal depositor confidence loss."""
+    tvl = h.extra.get("tvl_conservative", h.tvl_usd * 0.92)
+    warn_threshold = cfg.tvl_baseline * cfg.tvl_warn_frac
+    crit_threshold = cfg.tvl_baseline * cfg.tvl_crit_frac
+    if tvl >= warn_threshold:
+        return None
+    severity  = "CRITICAL" if tvl < crit_threshold else "WARNING"
+    drift_pct = (tvl - cfg.tvl_baseline) / cfg.tvl_baseline * 100
+    return _morpho_make_alert(
+        h, cfg,
+        sig_type  = "MORPHO_TVL_FLOOR",
+        severity  = severity,
+        metric    = "tvl_usd_conservative",
+        current   = tvl,
+        threshold = crit_threshold if severity == "CRITICAL" else warn_threshold,
+        baseline  = cfg.tvl_baseline,
+        action    = (
+            f"Vault TVL (conservative) ${tvl:,.0f} has dropped {abs(drift_pct):.1f}% "
+            f"below the ${cfg.tvl_baseline:,.0f} baseline. "
+            "Sustained outflows may indicate yield degradation or curator risk events. "
+            "Check Morpho dashboard for redemption queue pressure and curator activity."
+        ),
+        metadata={
+            "tvl_conservative":  tvl,
+            "tvl_baseline":      cfg.tvl_baseline,
+            "drift_pct":         round(drift_pct, 2),
+            "warn_threshold":    warn_threshold,
+            "crit_threshold":    crit_threshold,
+            "protocol":          cfg.protocol,
+        },
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UNIFIED SENTINEL — wraps both Pendle and Morpho in one run
+# ─────────────────────────────────────────────────────────────────────────────
+
+class UnifiedSentinel:
+    """
+    Runs all Pendle pool adapters AND all Morpho vault adapters concurrently.
+    Produces a single unified report covering all positions.
+
+    Usage:
+        sentinel = UnifiedSentinel()
+        report   = asyncio.run(sentinel.run())
+
+    Adding a new Pendle pool  → add PendlePoolConfig  to POOL_CONFIGS
+    Adding a new Morpho vault → add MorphoVaultConfig to MORPHO_VAULT_CONFIGS
+    """
+
+    def __init__(
+        self,
+        pendle_configs: list[PendlePoolConfig]    = POOL_CONFIGS,
+        morpho_configs: list[MorphoVaultConfig]   = MORPHO_VAULT_CONFIGS,
+    ) -> None:
+        self.pendle_adapters = [PendlePoolAdapter(cfg)  for cfg in pendle_configs]
+        self.morpho_adapters = [MorphoVaultAdapter(cfg) for cfg in morpho_configs]
+        self.pendle_cfgs = {cfg.pool_id:       cfg for cfg in pendle_configs}
+        self.morpho_cfgs = {cfg.vault_address.lower(): cfg for cfg in morpho_configs}
+
+    async def run(self) -> dict[str, Any]:
+        # Fetch all adapters concurrently
+        all_tasks = (
+            [a.fetch() for a in self.pendle_adapters] +
+            [a.fetch() for a in self.morpho_adapters]
+        )
+        healths = await asyncio.gather(*all_tasks, return_exceptions=False)
+
+        results     = []
+        all_alerts  = []
+        total_value = 0.0
+
+        n_pendle = len(self.pendle_adapters)
+        for i, health in enumerate(healths):
+            is_pendle = i < n_pendle
+            if is_pendle:
+                cfg    = self.pendle_cfgs[health.pool_id]
+                alerts = evaluate_thresholds(health, cfg)
+                source = "Pendle"
+            else:
+                cfg    = self.morpho_cfgs[health.pool_id.lower()]
+                alerts = evaluate_morpho_thresholds(health, cfg)
+                source = "Morpho"
+
+            all_alerts.extend(alerts)
+            total_value += health.position_value_usd
+
+            results.append({
+                "source":       source,
+                "pool_name":    health.pool_name,
+                "protocol":     health.extra.get("protocol", ""),
+                "chain_id":     health.extra.get("chain_id"),
+                "is_stale":     health.is_stale,
+                "position_usd": health.position_value_usd,
+                "apy_current":  health.apy_current,
+                "tvl_usd":      health.tvl_usd,
+                "extra":        health.extra,
+                "alerts_fired": [a.signal_type for a in alerts],
+                "alert_payloads": [json.loads(a.to_json()) for a in alerts],
+                "maturity": {
+                    "date":             health.maturity_dt.date().isoformat() if health.maturity_dt else None,
+                    "days_to_maturity": round(health.days_to_maturity, 1) if health.days_to_maturity else None,
+                },
+            })
+
+        severity_rank = {"CRITICAL": 3, "WARNING": 2, "INFO": 1}
+        overall = "OK"
+        if all_alerts:
+            top     = max(all_alerts, key=lambda a: severity_rank.get(a.severity, 0))
+            overall = top.severity
+
+        return {
+            "schema":             "pf-sentinel-run-v2",
+            "produced_at":        datetime.now(timezone.utc).isoformat(),
+            "overall_severity":   overall,
+            "positions_monitored":len(results),
+            "alerts_total":       len(all_alerts),
+            "total_position_usd": total_value,
+            "positions":          results,
+        }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UPDATE STANDALONE ENTRY POINT to use UnifiedSentinel
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PREFLIGHT CONNECTIVITY CHECK
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _preflight_check() -> None:
+    """
+    Tests connectivity to all external APIs before the sentinel runs.
+
+    Pendle: lightweight GET to each market endpoint.
+    Morpho: minimal POST with a 1-field query (avoids complexity limits).
+            If POST returns 400, the body is read to distinguish:
+              - "PersistedQueryNotFound" or complexity error → server is UP,
+                log a warning but don't abort (live fetch has fallbacks).
+              - Any other 400 / network error → abort.
+
+    This means the sentinel only aborts if a protocol is genuinely unreachable,
+    not if a cached query hash has gone stale.
+    """
+    import sys
+
+    # Minimal 1-field Morpho query — confirmed low complexity, used for preflight only
+    _MORPHO_PREFLIGHT_QUERY = (
+        "query GetVaultPerformanceApy($address: String!, $chainId: Int!) "
+        "{ vaultByAddress(address: $address, chainId: $chainId) { address } }"
+    )
+    _MORPHO_PREFLIGHT_HEADERS = {
+        "Content-Type":             "application/json",
+        "x-apollo-operation-name":  _MORPHO_OPERATION,
+        "apollo-require-preflight": "true",
+        "Accept":                   "application/json",
+        "Origin":                   "https://app.morpho.org",
+        "Referer":                  "https://app.morpho.org/",
+        "User-Agent":               "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    }
+
+    checks = [
+        {
+            "name":   "Pendle API — USD AI sUSDai (Arbitrum)",
+            "method": "GET",
+            "url":    f"{_API_BASE}/{POOL_USDAI.chain_id}/markets/{POOL_USDAI.pool_id}",
+            "headers":{"Accept": "application/json", "User-Agent": "pf-yield-sentinel/1.0"},
+            "data":   None,
+        },
+        {
+            "name":   "Pendle API — reUSD Jun-2026 (Ethereum)",
+            "method": "GET",
+            "url":    f"{_API_BASE}/{POOL_REUSD.chain_id}/markets/{POOL_REUSD.pool_id}",
+            "headers":{"Accept": "application/json", "User-Agent": "pf-yield-sentinel/1.0"},
+            "data":   None,
+        },
+        {
+            "name":   "Morpho API — Steakhouse Reservoir USDC",
+            "method": "POST",
+            "url":    _MORPHO_GRAPHQL_URL,
+            "headers": _MORPHO_PREFLIGHT_HEADERS,
+            "data":   json.dumps({
+                "operationName": _MORPHO_OPERATION,
+                "variables": {
+                    "address": VAULT_STEAKHOUSE_RESERVOIR.vault_address,
+                    "chainId": VAULT_STEAKHOUSE_RESERVOIR.chain_id,
+                },
+                "query": _MORPHO_PREFLIGHT_QUERY,
+            }).encode("utf-8"),
+        },
+    ]
+
+    W = 76
+    print(f"\n{'─' * W}")
+    print("  PREFLIGHT CONNECTIVITY CHECK")
+    print(f"{'─' * W}")
+
+    all_ok = True
+    for chk in checks:
+        is_morpho = "Morpho" in chk["name"]
+        try:
+            req = urllib.request.Request(
+                chk["url"],
+                data=chk["data"],
+                headers=chk["headers"],
+                method=chk["method"],
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                status = resp.status
+                body   = resp.read(256).decode("utf-8", errors="replace").strip()
+
+            if not body.startswith("{"):
+                raise ValueError(f"Unexpected response: {body[:80]}")
+
+            print(f"  ✓  {chk['name']:<52}  HTTP {status}  OK")
+
+        except urllib.error.HTTPError as exc:
+            # For Morpho: read the body to check if server is alive but rejecting query
+            if is_morpho:
+                try:
+                    body = exc.read().decode("utf-8", errors="replace")
+                except Exception:
+                    body = ""
+                # Known non-fatal Apollo responses — server is up
+                non_fatal = (
+                    "PersistedQueryNotFound" in body
+                    or "complexity" in body.lower()
+                    or "too complex" in body.lower()
+                )
+                if non_fatal:
+                    print(f"  ⚠  {chk['name']:<52}  HTTP {exc.code}  SERVER UP (query rejected — live fetch will retry)")
+                    continue   # not fatal — don't set all_ok=False
+            print(f"  ✗  {chk['name']:<52}  HTTP {exc.code}  FAILED")
+            all_ok = False
+
+        except urllib.error.URLError as exc:
+            print(f"  ✗  {chk['name']:<52}  NETWORK ERROR: {exc.reason}")
+            all_ok = False
+        except Exception as exc:
+            print(f"  ✗  {chk['name']:<52}  ERROR: {exc}")
+            all_ok = False
+
+    print(f"{'─' * W}")
+
+    if not all_ok:
+        print(
+            "\n  SENTINEL ABORTED — one or more endpoints are genuinely unreachable.\n"
+            "  Fix connectivity issues before running live data collection.\n"
+            "  Use --fixture to run with cached data and bypass this check.\n"
+        )
+        sys.exit(1)
+
+    print("  All endpoints reachable — starting sentinel.\n")
+
+def _unified_main() -> None:
+    import sys
+    force_fixture = "--fixture" in sys.argv
+
+    if not force_fixture:
+        _preflight_check()
+
+    if force_fixture:
+        async def _pendle_patched(self):
+            log.info("[Pendle:%s] --fixture mode", self.cfg.protocol)
+            fixture = FIXTURES.get(self.cfg.pool_id, {})
+            return _parse_market(fixture, self.cfg), True
+        PendlePoolAdapter._fetch_with_fallback = _pendle_patched
+
+        async def _morpho_patched(self):
+            log.info("[Morpho:%s] --fixture mode", self.cfg.protocol)
+            key     = self.cfg.vault_address.lower()
+            fixture = MORPHO_FIXTURES.get(key, {})
+            vault   = fixture.get("vaultByAddress", {})
+            return self._parse_vault(vault), True
+        MorphoVaultAdapter._fetch_with_fallback = _morpho_patched
+
+    sentinel = UnifiedSentinel()
+    report   = asyncio.run(sentinel.run())
+
+    W = 76
+    print(f"\n{'=' * W}")
+    print(f"  POST FIAT YIELD SENTINEL — UNIFIED REPORT (Pendle + Morpho)")
+    print(f"  {'FIXTURE DATA' if force_fixture else 'LIVE DATA FROM API'}")
+    print(f"{'=' * W}")
+    print(f"  Produced    : {report['produced_at']}")
+    print(f"  Overall     : {report['overall_severity']}")
+    print(f"  Positions   : {report['positions_monitored']}")
+    print(f"  Alerts fired: {report['alerts_total']}")
+    print(f"  Total pos.  : ${report['total_position_usd']:,.0f}")
+
+    for pos in report["positions"]:
+        stale = " [STALE]" if pos["is_stale"] else ""
+        print(f"\n  {'─' * 72}")
+        print(f"  [{pos['source'].upper()}]{stale} {pos['pool_name']}")
+        print(f"  Protocol: {pos['protocol']}  |  Chain: {pos['chain_id']}  |  Pos: ${pos['position_usd']:,.0f}")
+        extra = pos["extra"]
+        if pos["source"] == "Pendle":
+            pool_apy      = pos["apy_current"]        # aggregatedApy (spot PENDLE)
+            fixed         = extra.get("pendle_fixed_apy", 0)
+            under_d       = extra.get("underlying_display", 0)
+            pt_d          = extra.get("pt_display", 0)
+            pendle_s      = extra.get("pendle_emission_apy", 0)
+            swap          = extra.get("swap_fee_apy", 0)
+            sy_f          = extra.get("sy_frac", 0)
+            pt_f          = extra.get("pt_frac", 0)
+            trailing_est  = extra.get("pendle_trailing_est", 0)
+            structural    = extra.get("my_apy_structural", under_d + pt_d + swap)
+            # If we have a trailing PENDLE estimate, compute dashboard-accurate My APY
+            if trailing_est > 0:
+                my_apy = structural + trailing_est
+                prem   = my_apy - fixed
+                print(f"\n  My APY (est.):  {my_apy:.2f}%  |  Fixed APY: {fixed:.2f}%  |  Premium: {prem:+.2f}pp")
+            else:
+                prem = pool_apy - fixed
+                print(f"\n  Pool APY:  {pool_apy:.2f}%  |  Fixed APY: {fixed:.2f}%  |  Premium: {prem:+.2f}pp")
+            print(f"  ├─ Underlying (×{sy_f:.2f} SY):  {under_d:.2f}%")
+            print(f"  ├─ PT yield   (×{pt_f:.2f} PT):  {pt_d:.2f}%")
+            print(f"  ├─ PENDLE (spot):         {pendle_s:.2f}%")
+            print(f"  └─ Swap fee:              {swap:.2f}%")
+            if trailing_est > 0 and abs(pool_apy - (structural + trailing_est)) > 0.05:
+                print(f"  LP APY: {pool_apy:.2f}%  (spot PENDLE {pendle_s:.2f}% vs trailing est {trailing_est:.2f}%)")
+            print(f"  TVL est. ${extra.get('tvl_usd_estimated',0):,.0f}  AMM liq ${extra.get('amm_liquidity_usd',0):,.0f}")
+            mat = pos["maturity"]
+            if mat["date"]:
+                print(f"  Maturity: {mat['date']}  ({mat['days_to_maturity']}d)")
+        else:  # Morpho
+            rewards_str = "  ".join(
+                f"{sym} {pct:.2f}%" for sym, pct in (extra.get("rewards") or {}).items()
+            )
+            print(f"\n  netApy {pos['apy_current']:.2f}%  baseApy {extra.get('base_apy',0):.2f}%  "
+                  f"Rewards [{rewards_str}]")
+            print(f"  TVL ${pos['tvl_usd']:,.0f}  "
+                  f"7d-avg {extra.get('weekly_avg_apy',0):.2f}%  "
+                  f"30d-avg {extra.get('monthly_avg_apy',0):.2f}%")
+            print(f"  No maturity (open-ended vault)")
+
+        if pos["alerts_fired"]:
+            print(f"\n  !! ALERTS: {', '.join(pos['alerts_fired'])}")
+            for ap in pos["alert_payloads"]:
+                print(f"     [{ap['severity']}] {ap['signal_type']}")
+                print(f"     {ap['recommended_action'][:120]}...")
+        else:
+            print(f"\n  ✓  No alerts — HOLD")
+
+    print(f"\n{'─' * W}")
+    print(json.dumps(report, indent=2, default=str))
+    print(f"{'=' * W}\n")
+
+
 if __name__ == "__main__":
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)-8s] %(name)s - %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%SZ",
     )
-    _standalone_main()
+    _unified_main()
